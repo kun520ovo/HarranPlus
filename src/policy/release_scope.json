@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "scope_adjustments": [
+    {
+      "requirement": "NIGHT-KICK-KNOCKBACK",
+      "status": "cancelled-by-user",
+      "runtime_enabled": false,
+      "original_knockback_preserved": true,
+      "kick_damage_multiplier": 5
+    }
+  ],
+  "feature_rules": {
+    "night_clock_window": "20:00-07:00",
+    "night_ordinary_movement_multiplier": 1.5,
+    "night_ordinary_movement_actions": [
+      "forward",
+      "backward",
+      "strafe",
+      "sprint"
+    ],
+    "day_movement": "original",
+    "normal_flashlight_brightness": 1.5,
+    "normal_flashlight_range": 1.5,
+    "normal_flashlight_beam": 1.25,
+    "uv_brightness": 1,
+    "uv_range": 1,
+    "uv_beam": 1,
+    "uv_duration": 3,
+    "uv_recharge": 3,
+    "uv_suppression": 1.25,
+    "night_melee_stamina_cost": 0,
+    "day_melee_stamina": "original",
+    "night_durability_loss_multiplier": 0.0,
+    "night_health_lock": "current_effective_maximum_for_living_local_player",
+    "day_regeneration_max_hp_per_second": 0.20,
+    "day_regeneration_non_resetting_delay_seconds": 2.0,
+    "day_regeneration_freezes_on_pause": true,
+    "day_night_preserves_grab_timers": true,
+    "explicit_pause_freezes_grab_timers": true,
+    "player_new_grab_base_chance": 0.5,
+    "grab_encounter_admission_probability": 0.15,
+    "zombie_grab_deny_cooldown_seconds": 8.0,
+    "volatile_new_grab_admission_probability": 0.15,
+    "volatile_grab_deny_cooldown_seconds": 8.0,
+    "post_grab_grace_seconds": 10.0,
+    "volatile_probability_applied_once_per_pair_request": true,
+    "pickup_identity_budget_defers_unexamined_candidate": true,
+    "pickup_use_on_pickup_food_ids": [260, 261, 262, 263, 264, 265, 266, 267, 268],
+    "pickup_collectable_receipt_order_independent": true,
+    "pickup_full_inventory_backoff_without_spam": true,
+    "pickup_radius_meters": 10.0,
+    "pickup_work_budget_us": 2500
+  }
+}

@@ -1,0 +1,16 @@
+# Build & release artifacts
+build/
+dist/
+
+# Local compiler toolchain
+toolchain/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.vs/
