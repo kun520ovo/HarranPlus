@@ -107,7 +107,7 @@ class GateTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="dawnshift-gate-")
         self.addCleanup(self.cleanup_temporary)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.build = self.root / "build"
         self.game = self.root / "original-read-only"
         self.build.mkdir()
