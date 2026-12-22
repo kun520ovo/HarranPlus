@@ -1,3 +1,40 @@
+# HarranPlus
+
+> **Nexus Mods:** [HarranPlus - Auto-Loot and Night Mode Buffs](https://www.nexusmods.com/dyinglight/mods/1844?tab=description)
+
+## Features
+
+### All-Day
+- **10m Auto-Pickup:** Drops, corpses, containers, collectables, instant-use food, and recoverable arrows/bolts (pauses when full).
+- **Grab Control:** Reduced grabs and bites from all enemies.
+- **Auto HP Regen:** 2s delay after damage, then 20%/s regen.
+- **Grappling Hook:** 75m range, 3 daytime charges, 3x recharge speed.
+- **Flashlight:** 1.5x brightness & range, 1.25x beam width.
+- **Looting & Crafting:** 1/3 search/open time, instant craft, relaxed lockpicking.
+- **Combat & Capacity:** 5x kick base damage, 5x ammo cap, 3x backpack slots.
+
+### Night Mode (20:00 – 07:00)
+- **1.5x Movement & Sprint Speed**
+- **Full Health Lock**
+- **Zero Cost:** No melee stamina drain, no weapon durability loss, unlimited grapple, and no ammo/throwable/booster consumption.
+- **UV Flashlight:** 3x duration & recharge speed, 1.25x suppression.
+
+## Installation
+
+1. Download and extract the latest release.
+2. Copy **`HarranPlus.asi`** and **`winmm.dll`** into your game directory (the same folder as **`DyingLightGame.exe`**).
+3. Open the **`DW\`** folder (**`Steam\steamapps\common\Dying Light\DW\`**) and back up your existing **`Data3.pak`** (rename to **`Data3.pak.bak`** or move it).
+4. Copy **`Data3.pak`** into **`DW\`**.
+5. Run the game! You should see *"You are playing a modified version"* on the main menu.
+
+## Uninstallation
+
+Delete **`HarranPlus.asi`**, **`winmm.dll`**, and **`DW\Data3.pak`**, then restore your **`Data3.pak`** backup.
+
+*For Steam Dying Light 1.55 x64 · Single-player only.*
+
+---
+
 ## Prerequisites
 
 - **OS**: Windows x64
