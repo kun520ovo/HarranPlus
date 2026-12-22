@@ -26,8 +26,23 @@ jobs:
       ZIG_SHA256: "3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c"
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+          $hdr = "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth"
+          git -c $hdr clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:GITHUB_SHA) {
+            git -c $hdr fetch --depth 1 origin $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          git status -s
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -78,7 +93,188 @@ jobs:
       - name: Build, verify standalone tests, and package release
         shell: pwsh
         run: |
-          python -B .github/scripts/ci_build_release.py --build-dir build/ci-release --out-dir dist/ci --jobs 4
+          @'
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+          import hashlib, io, json, os, shutil, subprocess, sys, zipfile
+          from pathlib import Path
+
+          ROOT = Path.cwd().resolve()
+          sys.path.insert(0, str(ROOT / "tools"))
+          import build_dawnshift as builder
+          import dawnshift_config as config
+          import package_dawnshift as publisher
+
+          destination = (ROOT / "build/ci-release").resolve()
+          out_dir = (ROOT / "dist/ci").resolve()
+          if destination.exists():
+              shutil.rmtree(destination)
+          destination.mkdir(parents=True, exist_ok=True)
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          # 1. Extract and SHA-256-verify winmm.dll from pinned Ultimate ASI Loader
+          loader_zip = ROOT / config.LOADER_DIRECTORY / "Ultimate-ASI-Loader_x64.zip"
+          with zipfile.ZipFile(loader_zip) as archive:
+              loader_bytes = archive.read("dinput8.dll")
+          if hashlib.sha256(loader_bytes).hexdigest() != config.LOADER_SHA:
+              raise ValueError("Ultimate ASI Loader SHA-256 differs from pinned config.LOADER_SHA")
+          (destination / "winmm.dll").write_bytes(loader_bytes)
+          print(f"Verified winmm.dll ({len(loader_bytes)} bytes)", flush=True)
+
+          # 2. Build deterministic Data3.pak from src/resources/
+          buf = io.BytesIO()
+          with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as pak:
+              for member in config.PAK_MEMBERS:
+                  src_path = ROOT / "src/resources" / member
+                  if not src_path.is_file():
+                      raise FileNotFoundError(f"Missing reference resource: {member}")
+                  info = zipfile.ZipInfo(member, date_time=(2026, 11, 27, 0, 0, 0))
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  info.create_system = 3
+                  info.external_attr = 0o100644 << 16
+                  pak.writestr(info, src_path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          pak_bytes = buf.getvalue()
+          with zipfile.ZipFile(io.BytesIO(pak_bytes)) as pak:
+              if pak.testzip() is not None or pak.namelist() != list(config.PAK_MEMBERS):
+                  raise ValueError("Data3.pak verification failed")
+          (destination / "Data3.pak").write_bytes(pak_bytes)
+          print(f"Built Data3.pak ({len(pak_bytes)} bytes, sha256={hashlib.sha256(pak_bytes).hexdigest()})", flush=True)
+
+          # 3. Partition dawnshift_config.command_plan into standalone jobs (no Steam game files)
+          sentinel_game = ROOT / "__CI_NO_GAME_FILES__"
+          plan = config.command_plan(ROOT, destination, sentinel_game, str(Path(sys.executable).resolve()))
+          standalone = [
+              j for j in plan
+              if not any(str(sentinel_game) in str(x) for x in j["command"] + j["inputs"])
+          ]
+          obj_compiles = [j for j in standalone if j["kind"] == "compile" and all(o.endswith(".o") for o in j["outputs"])]
+          asi_links = [
+              j for j in standalone
+              if j["kind"] == "compile" and any(Path(o).name in {"HarranPlus.asi", "HarranPlus.symbols.asi"} for o in j["outputs"])
+          ]
+          other_compiles = [j for j in standalone if j["kind"] == "compile" and j not in obj_compiles and j not in asi_links]
+          run_jobs = [j for j in standalone if j["kind"] in {"run", "scenario", "python-test"}]
+
+          base_env = dict(os.environ)
+          base_env.update(
+              ZIG_GLOBAL_CACHE_DIR=str(destination / "zig-global-cache"),
+              ZIG_LOCAL_CACHE_DIR=str(destination / "zig-local-cache" / "main"),
+              PYTHONDONTWRITEBYTECODE="1",
+          )
+
+          def run_job(job, env, timeout=600):
+              flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+              res = subprocess.run(
+                  job["command"], cwd=job["cwd"], env=env,
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                  timeout=timeout, creationflags=flags,
+              )
+              return job["name"], res.returncode, res.stdout.decode("utf-8", "replace")
+
+          def run_wave(jobs, workers):
+              if not jobs:
+                  return
+              if workers <= 1 or len(jobs) == 1:
+                  for job in jobs:
+                      name, rc, output = run_job(job, base_env)
+                      if rc != 0:
+                          print(f"FAIL {name} (rc={rc}):\n{output}", flush=True)
+                          raise RuntimeError(f"CI job failed: {name}")
+                      print(f"PASS {name}", flush=True)
+                  return
+              with ThreadPoolExecutor(max_workers=workers) as pool:
+                  futs = {}
+                  for idx, job in enumerate(jobs):
+                      env = dict(base_env)
+                      env["ZIG_LOCAL_CACHE_DIR"] = str(destination / "zig-local-cache" / f"job-{idx}")
+                      futs[pool.submit(run_job, job, env)] = job
+                  for fut in as_completed(futs):
+                      name, rc, output = fut.result()
+                      if rc != 0:
+                          print(f"FAIL {name} (rc={rc}):\n{output}", flush=True)
+                          raise RuntimeError(f"CI job failed: {name}")
+                      print(f"PASS {name}", flush=True)
+
+          warm_jobs, remaining_objs, warmed_c, warmed_cpp = [], [], False, False
+          for job in obj_compiles:
+              if not warmed_c and job["command"][1] == "cc":
+                  warm_jobs.append(job); warmed_c = True
+              elif not warmed_cpp and job["command"][1] == "c++":
+                  warm_jobs.append(job); warmed_cpp = True
+              else:
+                  remaining_objs.append(job)
+
+          workers = min(4, os.cpu_count() or 2)
+          print(f"=== Phase 1: Compiling {len(obj_compiles)} core objects + ASI ===", flush=True)
+          run_wave(warm_jobs, 1)
+          run_wave(remaining_objs, workers)
+          run_wave(asi_links, 1)
+
+          print(f"=== Phase 2: Compiling {len(other_compiles)} standalone test targets ===", flush=True)
+          run_wave(other_compiles[:1], 1)
+          run_wave(other_compiles[1:], workers)
+
+          print(f"=== Phase 3: Running {len(run_jobs)} standalone tests & real UAL scenarios ===", flush=True)
+          for job in run_jobs:
+              if job["kind"] == "scenario":
+                  builder.prepare_scenario(destination, job["name"])
+              name, rc, output = run_job(job, base_env, timeout=300)
+              if rc != 0:
+                  print(f"FAIL {name} (rc={rc}):\n{output}", flush=True)
+                  raise RuntimeError(f"CI test failed: {name}")
+              if job["kind"] == "scenario":
+                  dawn, peer, _ = config.SCENARIOS[name]
+                  marker = f"PASS: real UAL loaded HarranPlus={int(dawn)} peer={int(peer)}; WINMM forwarding; no game process or original game calls."
+                  if marker not in output:
+                      raise RuntimeError(f"Scenario {name} missing marker:\n{output}")
+                  if name == "duplicate-asi" and "PASS: SecondCopy.asi loaded separately; both copies inert and stopped." not in output:
+                      raise RuntimeError(f"Scenario {name} missing duplicate marker:\n{output}")
+              print(f"PASS {name}", flush=True)
+
+          # 4. Validate PE exports and write flat 3-file HarranPlus-<VERSION>.zip
+          payloads = {k: (destination / v).read_bytes() for k, v in config.PAYLOADS.items()}
+          publisher.inspect_pe(payloads["winmm.dll"], "winmm.dll")
+          publisher.inspect_pe(payloads["HarranPlus.asi"], "HarranPlus.asi", config.ASI_EXPORTS)
+          publisher._archive_notice = publisher.archive_notice(ROOT)
+          zip_path = out_dir / f"{config.NAME}.zip"
+          if zip_path.exists():
+              zip_path.unlink()
+          publisher.write_archive(zip_path, payloads)
+          with zipfile.ZipFile(zip_path) as archive:
+              if archive.testzip() is not None:
+                  raise ValueError("Release ZIP integrity check failed")
+              if {e.filename: archive.read(e) for e in archive.infolist()} != payloads:
+                  raise ValueError("Release ZIP members/bytes differ")
+              if archive.comment != publisher._archive_notice:
+                  raise ValueError("Release ZIP license notice differs")
+
+          zip_sha = config.digest(zip_path)
+          pm = {k: {"bytes": len(v), "sha256": hashlib.sha256(v).hexdigest()} for k, v in sorted(payloads.items())}
+          summary = {
+              "version": config.VERSION, "name": config.NAME,
+              "archive": str(zip_path), "archive_bytes": zip_path.stat().st_size, "archive_sha256": zip_sha,
+              "payloads": pm, "standalone_jobs_passed": len(standalone),
+          }
+          (out_dir / "release-meta.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+          notes = "\n".join([
+              f"## {config.NAME}", "",
+              "For **Steam Dying Light 1.55 x64** · Single-player only.",
+              "Nexus Mods: [HarranPlus - Auto-Loot and Night Mode Buffs](https://www.nexusmods.com/dyinglight/mods/1844?tab=description)", "",
+              "### Package Contents",
+              f"- `HarranPlus.asi` ({pm['HarranPlus.asi']['bytes']} bytes, SHA-256: `{pm['HarranPlus.asi']['sha256']}`)",
+              f"- `winmm.dll` ({pm['winmm.dll']['bytes']} bytes, SHA-256: `{pm['winmm.dll']['sha256']}`)",
+              f"- `Data3.pak` ({pm['Data3.pak']['bytes']} bytes, SHA-256: `{pm['Data3.pak']['sha256']}`)", "",
+              f"**Archive SHA-256 (`{config.NAME}.zip`):** `{zip_sha}`", "",
+              "### Installation",
+              f"1. Download and extract `{config.NAME}.zip`.",
+              "2. Copy **`HarranPlus.asi`** and **`winmm.dll`** into your game directory (the same folder as **`DyingLightGame.exe`**).",
+              "3. Open the **`DW\\`** folder (**`Steam\\steamapps\\common\\Dying Light\\DW\\`**) and back up your existing **`Data3.pak`** (rename to **`Data3.pak.bak`** or move it).",
+              "4. Copy **`Data3.pak`** into **`DW\\`**.",
+              "5. Run the game! You should see *\"You are playing a modified version\"* on the main menu.", "",
+          ])
+          (out_dir / "release-notes.md").write_text(notes, encoding="utf-8")
+          print(json.dumps(summary, indent=2), flush=True)
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
